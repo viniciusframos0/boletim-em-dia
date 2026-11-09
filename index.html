@@ -67,7 +67,7 @@ h1,h2,h3{text-wrap:balance;font-weight:650;margin:0}
 .card + .card{margin-top:16px}
 
 /* Step 1: upload */
-.dropzone{border:2px dashed var(--border);border-radius:14px;padding:40px 20px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
+.dropzone{display:block;border:2px dashed var(--border);border-radius:14px;padding:40px 20px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
 .dropzone:hover,.dropzone.drag{border-color:var(--accent);background:var(--accent-soft)}
 .dropzone input{display:none}
 .dz-icon{font-size:30px;margin-bottom:10px}
@@ -645,6 +645,13 @@ async function buildWorkbook(){
   const subjects = orderedSelectedSubjects();
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Acompanhamento");
+  // Config. de página: margens estreitas, paisagem, ajustar largura a 1 página
+  // (altura livre, em quantas páginas forem necessárias para a turma).
+  ws.pageSetup.orientation = "landscape";
+  ws.pageSetup.fitToPage = true;
+  ws.pageSetup.fitToWidth = 1;
+  ws.pageSetup.fitToHeight = 0;
+  ws.pageSetup.margins = { left:0.25, right:0.25, top:0.75, bottom:0.75, header:0.3, footer:0.3 };
   const t = state.turmaInfo;
   ws.addRow([`Turma ${t.turma||""}`, `Turno ${t.turno||""}`, `Ano ${t.ano||""}`, t.escola||""]);
   ws.addRow([]);
