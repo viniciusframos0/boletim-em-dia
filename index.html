@@ -467,8 +467,16 @@ const PRESETS = {
    o que também torna a leitura resistente a pequenas variações de
    escala/margens entre exportações.
 --------------------------------------------------------------------- */
-const COL_KEYS_BY_ORDER = ["ch","av1","av2","recparc","av3","av4","recpar2","recfin","totalpont","media"];
+// A SEDUC-PA emite pelo menos DOIS layouts de Ficha Individual: o modelo "regular"
+// (Ensino Médio) e o modelo "técnico/integrado" (Formação Geral Básica), que tem uma
+// coluna extra de CRÉDITOS entre CH e a 1ª AV, além de uma coluna de ÁREA DE
+// CONHECIMENTO à esquerda do código do componente. Em vez de apontar para um dos dois,
+// a detecção dinâmica aceita qualquer um dos dois conjuntos de colunas conforme o
+// número de agrupamentos encontrados no próprio PDF.
+const COL_KEYS_REGULAR = ["ch","av1","av2","recparc","av3","av4","recpar2","recfin","totalpont","media"];
+const COL_KEYS_TECNICO = ["ch","cred","av1","av2","recparc","av3","av4","recpar2","recfin","totalpont","media","totalfalta"];
 // faixas fixas de reserva, usadas apenas se a detecção dinâmica falhar por completo
+// (calibradas para o modelo regular — o modelo técnico, nesse caso, fica sem valores)
 const FALLBACK_COL_RANGES = [
   { key:"av1", x0:237, x1:261 }, { key:"av2", x0:261, x1:286 },
   { key:"recparc", x0:286, x1:311 }, { key:"av3", x0:311, x1:334 },
@@ -476,10 +484,14 @@ const FALLBACK_COL_RANGES = [
   { key:"recfin", x0:376, x1:399 }, { key:"media", x0:426, x1:458 },
 ];
 function fallbackColFor(x){ for(const c of FALLBACK_COL_RANGES) if(x>=c.x0 && x<c.x1) return c.key; return null; }
+// só considera itens com "cara" de valor de célula (número ou traço "-"), nunca texto de
+// cabeçalho/rótulo — evita que um título de seção (ex.: "DEPENDÊNCIA / ADAPTAÇÃO DE
+// ESTUDOS", presente só no modelo técnico) seja confundido com o fim de uma coluna.
+const CELL_VALUE_RE = /^-$|^\d+([.,]\d+)?$/;
 function detectColumnEnds(items){
-  // valores da área de disciplinas (exclui a coluna "componente curricular" à esquerda,
-  // o cabeçalho da tabela e o resumo de frequência anual logo abaixo dela)
-  const vals = items.filter(it=> it.x>=190 && it.top>195 && it.top<465 && it.str.trim());
+  // valores da área de disciplinas (exclui a coluna "componente curricular"/"área de
+  // conhecimento" à esquerda, o cabeçalho da tabela e o resumo de frequência anual)
+  const vals = items.filter(it=> it.x>=182 && it.top>195 && it.top<465 && CELL_VALUE_RE.test(it.str.trim()));
   const ends = vals.map(it=>Math.round((it.x+it.w)*10)/10).filter(e=>e<490).sort((a,b)=>a-b);
   const clusters = [];
   ends.forEach(e=>{
@@ -487,15 +499,17 @@ function detectColumnEnds(items){
     if(last!==undefined && e-last<=6){ clusters[clusters.length-1]=e; return; }
     clusters.push(e);
   });
-  return clusters.length===COL_KEYS_BY_ORDER.length ? clusters : null;
+  if(clusters.length===COL_KEYS_REGULAR.length) return { ends:clusters, keys:COL_KEYS_REGULAR };
+  if(clusters.length===COL_KEYS_TECNICO.length) return { ends:clusters, keys:COL_KEYS_TECNICO };
+  return null;
 }
 function colForDynamic(colEnds, x, w){
   if(!colEnds) return fallbackColFor(x);
   const end = x+w;
   let best=-1, bestD=Infinity;
-  colEnds.forEach((e,i)=>{ const d=Math.abs(end-e); if(d<bestD){ bestD=d; best=i; } });
+  colEnds.ends.forEach((e,i)=>{ const d=Math.abs(end-e); if(d<bestD){ bestD=d; best=i; } });
   if(best<0 || bestD>15) return null;
-  return COL_KEYS_BY_ORDER[best];
+  return colEnds.keys[best];
 }
 function numOrNull(s){
   if(s===undefined||s===null) return null;
@@ -547,7 +561,9 @@ function extractFromItems(items, colEnds){
   }
 
   const codeRe = /^(\d{4})\s*-\s*(.*)$/;
-  const codeItems = items.filter(it=>it.x>=20 && it.x<=45 && codeRe.test(it.str.trim()) && it.top>140 && it.top<430)
+  // o código do componente fica em x≈31 no modelo regular e em x≈93 no modelo técnico
+  // (deslocado pela coluna extra de "ÁREA DE CONHECIMENTO"); a faixa cobre os dois.
+  const codeItems = items.filter(it=>it.x>=20 && it.x<=110 && codeRe.test(it.str.trim()) && it.top>140 && it.top<430)
     .sort((a,b)=>a.top-b.top);
 
   const subjectsByCode = {};
@@ -555,16 +571,24 @@ function extractFromItems(items, colEnds){
     const m = codeItems[i].str.trim().match(codeRe);
     const code = m[1];
     const codeTop = codeItems[i].top;
+    const codeX = codeItems[i].x;
+    // modelo regular (código à esquerda, x≈31): continuação do nome e CH ficam nas
+    // mesmas colunas de sempre. Modelo técnico (código deslocado p/ x≈93): a coluna à
+    // esquerda (x≈20-85) passa a ser a "ÁREA DE CONHECIMENTO" — não faz parte do nome do
+    // componente — então a continuação do nome e a faixa de CH mudam de posição.
+    const isTecnico = codeX>=60;
+    const contX0 = isTecnico ? 85 : 20;
+    const chX0 = isTecnico ? 182 : 208, chX1 = isTecnico ? 208 : 232;
     const nextTopRaw = i+1<codeItems.length ? codeItems[i+1].top : codeTop+30;
     const windowEnd = Math.min(nextTopRaw-1, codeTop+30);
     // nome do componente: 1ª linha (já capturada no item do código) + possíveis linhas de
     // continuação quando o nome é longo e quebra em duas linhas (ex.: "COMPON ESPEC DA
     // FORMACAO" / "PROFISSIONAL").
     const nomeParts = [m[2].trim()];
-    items.filter(it=>it.x>=20 && it.x<180 && it.top>codeTop+0.5 && it.top<=windowEnd && !codeRe.test(it.str.trim()))
+    items.filter(it=>it.x>=contX0 && it.x<180 && it.top>codeTop+0.5 && it.top<=windowEnd && !codeRe.test(it.str.trim()))
       .sort((a,b)=>a.top-b.top)
       .forEach(it=>nomeParts.push(it.str.trim()));
-    const chCandidates = items.filter(it=>it.x>=208 && it.x<232 && it.top>=codeTop-1 && it.top<=windowEnd).sort((a,b)=>a.top-b.top);
+    const chCandidates = items.filter(it=>it.x>=chX0 && it.x<chX1 && it.top>=codeTop-1 && it.top<=windowEnd).sort((a,b)=>a.top-b.top);
     const dataTop = chCandidates.length ? chCandidates[0].top : codeTop;
     const row = {};
     for(const it of items){
@@ -578,6 +602,7 @@ function extractFromItems(items, colEnds){
       av1:numOrNull(row.av1), av2:numOrNull(row.av2), recparc:numOrNull(row.recparc),
       av3:numOrNull(row.av3), av4:numOrNull(row.av4), recpar2:numOrNull(row.recpar2),
       recfin:numOrNull(row.recfin), media_impressa:numOrNull(row.media),
+      isTecnico,
     };
   }
   return { nome, matricula, escola, turma, turno, ano, subjectsByCode };
@@ -594,6 +619,17 @@ async function extractPage(page, colEnds){
    weighted formula over the resulting (post-substitution) grades —
    bimestres ainda não lançados entram como zero, exatamente como o
    próprio sistema da SEDUC faz enquanto o resultado está "EM ANDAMENTO".
+
+   No modelo técnico/FGB, a média que o próprio PDF imprime não bate com
+   essa fórmula tão consistentemente quanto no modelo regular (testado
+   contra uma ficha de turma técnica real: só ~40% das disciplinas sem
+   recuperação batem exatamente; o restante varia de um jeito que não é
+   explicável só pelos valores de AV1–4 impressos — provavelmente a SEDUC
+   usa, internamente, notas de bimestre com mais casas decimais do que as
+   exibidas no PDF). Por isso, nesse modelo a média impressa é adotada
+   como a oficial em vez de recalculada — ao contrário do modelo regular,
+   onde o recálculo já se mostrou mais confiável que o impresso (pegou
+   casos reais de erro da própria SEDUC).
 --------------------------------------------------------------------- */
 function computeEfetiva(subj){
   if(!subj) return { e:[0,0,0,0], media:0, media_impressa:null, mismatch:false };
@@ -611,6 +647,9 @@ function computeEfetiva(subj){
     const idx=vals.indexOf(Math.min(...vals));
     if(subj.recfin>vals[idx]) vals[idx]=subj.recfin;
     [e1,e2,e3,e4]=vals;
+  }
+  if(subj.isTecnico && subj.media_impressa!=null){
+    return { e:[e1,e2,e3,e4], media:subj.media_impressa, media_impressa:subj.media_impressa, mismatch:false };
   }
   const media = Math.round(((e1*2+e2*3+e3*2+e4*3)/10)*100)/100;
   const mismatch = subj.media_impressa!=null && Math.abs(media-subj.media_impressa)>0.02;
@@ -1260,9 +1299,11 @@ async function buildPrintPdf(){
     y -= 3;
     const tableTop = y;
     const bandW = groupW*bandSubjects.length;
-    // faixa "DISCIPLINAS" cobrindo todas as colunas de nota, igual a um cabeçalho de planilha
+    // faixa "DISCIPLINAS" cobrindo todas as colunas de nota, igual a um cabeçalho de planilha —
+    // quando só há 1 coluna por disciplina (ex.: Boletim Resumido = só a Média Anual), a faixa
+    // já diz o que é cada número, já que a 2ª linha de rótulos por coluna fica oculta nesse caso.
     page.drawRectangle({ x:MARGIN+NAME_W, y:y-11, width: bandW, height:13, color:rgb(0.93,0.94,0.94), borderColor:rgb(0.7,0.74,0.77), borderWidth:0.5 });
-    { const label="DISCIPLINAS"; const lw=tw(label,7.5,fontBold); page.drawText(sanitizePdfText(label), { x:MARGIN+NAME_W+bandW/2-lw/2, y:y-9, size:7.5, font:fontBold, color:rgb(0.3,0.35,0.39) }); }
+    { const label = singleCol ? `DISCIPLINAS · ${cols[0].label}` : "DISCIPLINAS"; const lw=tw(label,7.5,fontBold); page.drawText(sanitizePdfText(label), { x:MARGIN+NAME_W+bandW/2-lw/2, y:y-9, size:7.5, font:fontBold, color:rgb(0.3,0.35,0.39) }); }
     y -= 13;
     // linha 1: sigla da disciplina (1 ou 2 linhas, o quanto couber na largura da coluna)
     let x = MARGIN+NAME_W;
